@@ -24,7 +24,7 @@ use crate::ciphers;
 use crate::client_auth::ClientAuth;
 use crate::conn::TlsConn;
 use crate::ech::BoringRejection;
-use crate::fingerprints::{Ext, FingerprintSpec, GREASE};
+use crate::fingerprints::{ALPS_NEW, Ext, FingerprintSpec, GREASE, trust_anchor_list};
 use crate::policy::CertPolicy;
 use crate::record::{Keys, RecordStream};
 use crate::record_io::RecordIo;
@@ -46,8 +46,30 @@ struct VerifyCx {
     failure: Mutex<Option<String>>,
 }
 
+struct Alps {
+    protocols: Vec<&'static str>,
+    new_codepoint: bool,
+}
+
+impl Alps {
+    /// Chrome offers no settings for a protocol that is not in its ALPN list.
+    fn of(spec: &FingerprintSpec, offered: &[String]) -> Option<Self> {
+        let codepoint = spec.extensions.iter().find_map(|ext| match ext {
+            Ext::Alps(codepoint) => Some(*codepoint),
+            _ => None,
+        })?;
+        let mut protocols = spec.alps_protocols.to_vec();
+        protocols.retain(|settings| offered.iter().any(|protocol| protocol == settings));
+        Some(Self {
+            protocols,
+            new_codepoint: codepoint == ALPS_NEW,
+        })
+    }
+}
+
 pub(crate) struct BoringConnector {
     ctx: SslContext,
+    alps: Option<Alps>,
     index: boring::ex_data::Index<Ssl, Arc<VerifyCx>>,
     log: boring::ex_data::Index<Ssl, LogSlot>,
     ech_grease: bool,
@@ -129,6 +151,9 @@ fn sigalg_name(id: u16) -> Option<&'static str> {
         0x0501 => "RSA+SHA384",
         0x0601 => "RSA+SHA512",
         0x0201 => "RSA+SHA1",
+        0x0904 => "mldsa44",
+        0x0905 => "mldsa65",
+        0x0906 => "mldsa87",
         _ => return None,
     })
 }
@@ -175,6 +200,31 @@ fn alpn_wire(protocols: &[String]) -> Result<Vec<u8>, TlsError> {
         wire.extend_from_slice(proto.as_bytes());
     }
     Ok(wire)
+}
+
+fn set_extensions(builder: &mut SslContextBuilder, spec: &FingerprintSpec) -> Result<(), TlsError> {
+    if spec.extensions.contains(&Ext::Sct) {
+        builder.enable_signed_cert_timestamps();
+    }
+    if spec.extensions.contains(&Ext::StatusRequest) {
+        builder.enable_ocsp_stapling();
+    }
+    for ext in spec.extensions {
+        if let Ext::TrustAnchors(ids) = ext {
+            builder
+                .set_requested_trust_anchors(&trust_anchor_list(ids))
+                .map_err(|e| boring_err("trust anchors", e))?;
+        }
+    }
+    for algo in spec.cert_compression {
+        let added = match algo {
+            1 => builder.add_certificate_compression_algorithm(Zlib),
+            2 => builder.add_certificate_compression_algorithm(Brotli),
+            _ => Ok(()),
+        };
+        added.map_err(|e| boring_err("certificate compression", e))?;
+    }
+    Ok(())
 }
 
 impl BoringConnector {
@@ -225,26 +275,14 @@ impl BoringConnector {
         builder
             .set_sigalgs_list(&sigalgs)
             .map_err(|e| boring_err("signature algorithms", e))?;
-        if spec.extensions.contains(&Ext::Sct) {
-            builder.enable_signed_cert_timestamps();
-        }
-        if spec.extensions.contains(&Ext::StatusRequest) {
-            builder.enable_ocsp_stapling();
-        }
-        for algo in spec.cert_compression {
-            let added = match algo {
-                1 => builder.add_certificate_compression_algorithm(Zlib),
-                2 => builder.add_certificate_compression_algorithm(Brotli),
-                _ => Ok(()),
-            };
-            added.map_err(|e| boring_err("certificate compression", e))?;
-        }
+        set_extensions(&mut builder, spec)?;
 
         let protocols: Vec<String> = if alpn.is_empty() {
             spec.alpn.iter().map(|p| (*p).to_owned()).collect()
         } else {
             alpn.to_vec()
         };
+        let alps = Alps::of(spec, &protocols);
         if !protocols.is_empty() && spec.extensions.contains(&Ext::Alpn) {
             builder
                 .set_alpn_protos(&alpn_wire(&protocols)?)
@@ -287,6 +325,7 @@ impl BoringConnector {
         });
         Ok(Self {
             ctx: builder.build(),
+            alps,
             index,
             log,
             ech_grease: spec.ech_grease.is_some(),
@@ -361,6 +400,13 @@ impl BoringConnector {
         ssl.set_ex_data(self.log, log);
         if let ServerName::DnsName(dns) = &name {
             ssl.set_hostname(dns.as_ref()).map_err(io::Error::other)?;
+        }
+        if let Some(alps) = &self.alps {
+            ssl.set_alps_use_new_codepoint(alps.new_codepoint);
+            for protocol in &alps.protocols {
+                ssl.add_application_settings(protocol.as_bytes(), &[])
+                    .map_err(io::Error::other)?;
+            }
         }
         if let Some(list) = &self.ech_config_list {
             ssl.set_ech_config_list(list).map_err(io::Error::other)?;

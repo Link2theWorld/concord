@@ -5,14 +5,14 @@ use rand::{Rng, RngExt};
 use crate::TlsError;
 use crate::fingerprints::{
     Ext, FingerprintSpec, GREASE, GROUP_P256, GROUP_X25519, GROUP_X25519_MLKEM768, KeyShareKind,
-    Tls13Fingerprint,
+    Tls13Fingerprint, trust_anchor_list,
 };
 use crate::tls13::wire::{
     EXT_ALPN, EXT_COMPRESS_CERTIFICATE, EXT_DELEGATED_CREDENTIALS, EXT_EC_POINT_FORMATS, EXT_ECH,
     EXT_EXTENDED_MASTER_SECRET, EXT_KEY_SHARE, EXT_PADDING, EXT_PSK_KEY_EXCHANGE_MODES,
     EXT_RECORD_SIZE_LIMIT, EXT_RENEGOTIATION_INFO, EXT_SCT, EXT_SERVER_NAME, EXT_SESSION_TICKET,
     EXT_SIGNATURE_ALGORITHMS, EXT_SIGNATURE_ALGORITHMS_CERT, EXT_STATUS_REQUEST,
-    EXT_SUPPORTED_GROUPS, EXT_SUPPORTED_VERSIONS, TLS12,
+    EXT_SUPPORTED_GROUPS, EXT_SUPPORTED_VERSIONS, EXT_TRUST_ANCHORS, TLS12,
 };
 
 pub(crate) const SESSION_ID_OFFSET: usize = 39;
@@ -65,21 +65,24 @@ struct Grease {
 }
 
 impl Grease {
+    fn value(byte: u8) -> u16 {
+        u16::from((byte & 0xf0) | 0x0a) * 0x0101
+    }
+
     fn from_rng(rng: &mut impl Rng) -> Self {
         let seed: [u8; 5] = rng.random();
-        let value = |byte: u8| u16::from((byte & 0xf0) | 0x0a) * 0x0101;
         let [cipher, group, e1, e2, version] = seed;
-        let extension1 = value(e1);
-        let mut extension2 = value(e2);
+        let extension1 = Self::value(e1);
+        let mut extension2 = Self::value(e2);
         if extension2 == extension1 {
             extension2 ^= 0x1010;
         }
         Self {
-            cipher: value(cipher),
-            group: value(group),
+            cipher: Self::value(cipher),
+            group: Self::value(group),
             extension1,
             extension2,
-            version: value(version),
+            version: Self::value(version),
         }
     }
 }
@@ -314,10 +317,18 @@ impl<R: Rng, F: FnMut() -> Result<Vec<u8>, TlsError>> ExtEncoder<'_, R, F> {
                 (EXT_ALPN, alpn_data(self.protocols)?)
             }
             Ext::StatusRequest => (EXT_STATUS_REQUEST, vec![1, 0, 0, 0, 0]),
-            Ext::SignatureAlgorithms => (
-                EXT_SIGNATURE_ALGORITHMS,
-                encode_u16_vec(self.spec.signature_algorithms, GREASE)?,
-            ),
+            Ext::SignatureAlgorithms => {
+                let algorithms = self.spec.signature_algorithms;
+                let grease = if algorithms.contains(&GREASE) {
+                    Grease::value(self.rng.random())
+                } else {
+                    GREASE
+                };
+                (
+                    EXT_SIGNATURE_ALGORITHMS,
+                    encode_u16_vec(algorithms, grease)?,
+                )
+            }
             Ext::SignatureAlgorithmsCert(algorithms) => (
                 EXT_SIGNATURE_ALGORITHMS_CERT,
                 encode_u16_vec(algorithms, GREASE)?,
@@ -341,6 +352,13 @@ impl<R: Rng, F: FnMut() -> Result<Vec<u8>, TlsError>> ExtEncoder<'_, R, F> {
                     return Ok(EncodedExt::Skip);
                 }
                 (codepoint, encode_alps(self.spec.alps_protocols)?)
+            }
+            Ext::TrustAnchors(ids) => {
+                let ids = trust_anchor_list(ids);
+                let mut data = Vec::with_capacity(2 + ids.len());
+                put_len16(&mut data, ids.len())?;
+                data.extend_from_slice(&ids);
+                (EXT_TRUST_ANCHORS, data)
             }
             Ext::EchGrease => {
                 let Some(ech) = self.spec.ech_grease else {
@@ -643,33 +661,33 @@ mod tests {
         let expected: [(&str, usize, &str); 13] = [
             (
                 "chrome-mlkem",
-                1716,
-                "87a5b35c180d787a1d9eb7d3642f4c7cf185f77e1665995166d32915ef330848",
+                1914,
+                "71bc18a3730a4942092e9def7366c74b72a99eefd07a4efd3713655c2926752f",
             ),
             (
                 "chrome-no-mlkem-padded",
-                558,
-                "f1e1468d0f0c40b08fffc06a804cf9536344311e70ea720f652dab42a994a124",
+                756,
+                "239a34af35b582bf1cecfd1c8a72f21d8d09c872f6b2f80259b23c82cfaceff9",
             ),
             (
                 "chrome-no-sni",
-                501,
-                "5befd38e788def2b44754f8aa63e0ec8673c9404fe880cbf893ebda7185729ef",
+                699,
+                "48aa2fe9c149b99f633cc30ba957b1959c581da28d353c40f93b477dd5ee93ee",
             ),
             (
                 "chrome-jls-h2",
-                1771,
-                "545d33558d7e7feb6a3daf32f8f0d37f92eecbe74c5aad0f2ba64e77ac91e107",
+                1937,
+                "e19dedaa7aed168204f826976a097ec84d250b824b0137826e162808a0105d03",
             ),
             (
                 "chrome-jls-h1-no-alps",
-                1800,
-                "b9a8856294cd1e20e5a96e67062a27fa1fcea257c890dc9c9ec05266e1d36702",
+                1998,
+                "bf23cf16e96ecad227bbdc053c30865d9cf4a8930b731cc75a4d9d88c192c59d",
             ),
             (
                 "chrome-jls-empty-alpn",
-                1721,
-                "f8bb1df284ebbae04deb0a7613accf0c9aac9b95abafe70e9f0454afa4ebe568",
+                1951,
+                "0149713960b612bdcb97d81cfba406b91c89066250422bade498a3c1125118e8",
             ),
             (
                 "chrome120",

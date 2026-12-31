@@ -13,6 +13,7 @@ pub const GREASE: u16 = 0x0a0a;
 pub const GROUP_X25519: u16 = 0x001d;
 pub const GROUP_P256: u16 = 0x0017;
 pub const GROUP_X25519_MLKEM768: u16 = 0x11ec;
+pub const ALPS_NEW: u16 = 17613;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClientFingerprint {
@@ -101,7 +102,7 @@ impl ClientFingerprint {
     /// What the BoringSSL backend can produce for this value, with a warning
     /// when it is not the value itself. BoringSSL fixes the extension order
     /// of every hello it builds and cannot send `record_size_limit`,
-    /// `delegated_credentials` or ALPS, so only the Chrome family is
+    /// `delegated_credentials` and the like, so only the Chrome family is
     /// reproducible; REALITY encodes its hello itself and ignores this.
     pub(crate) fn effective(self) -> (ClientFingerprint, Option<&'static str>) {
         match self {
@@ -169,6 +170,7 @@ pub enum Ext {
     CompressCertificate,
     /// The codepoint differs between Chrome generations: 17513 and 17613.
     Alps(u16),
+    TrustAnchors(&'static [&'static [u8]]),
     EchGrease,
     DelegatedCredentials,
     RecordSizeLimit,
@@ -245,6 +247,12 @@ impl FingerprintSpec {
     }
 }
 
+pub(crate) fn trust_anchor_list(ids: &[&[u8]]) -> Vec<u8> {
+    ids.iter()
+        .flat_map(|id| std::iter::once(id.len() as u8).chain(id.iter().copied()))
+        .collect()
+}
+
 const CERT_ZLIB: u16 = 1;
 const CERT_BROTLI: u16 = 2;
 const CERT_ZSTD: u16 = 3;
@@ -255,6 +263,10 @@ const CHROME_CIPHERS: &[u16] = &[
 ];
 
 const CHROME_SIGALGS: &[u16] = &[
+    GREASE, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+];
+
+const CHROME_120_SIGALGS: &[u16] = &[
     0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
 ];
 
@@ -267,6 +279,38 @@ pub(crate) static CHROME_INTERMEDIATES: LazyLock<Vec<CertificateDer<'static>>> =
     LazyLock::new(|| {
         crate::parse_certificates(include_str!("fingerprints/chrome-intermediates.pem"))
     });
+
+/// The roots, and the intermediates Chrome ships, that have an ID, in the order Chrome 159 sends.
+const CHROME_TRUST_ANCHORS: &[&[u8]] = &[
+    b"\x82\xdf\x13\x02\x01",
+    b"\x82\xdf\x13\x02\x06",
+    b"\x82\xdf\x13\x02\x0d",
+    b"\x82\xdf\x13\x02\x0e",
+    b"\x82\xdf\x13\x02\x0f",
+    b"\x82\xdf\x13\x02\x12",
+    b"\x82\xdf\x13\x02\x13",
+    b"\x82\xdf\x13\x02\x14",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x07",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x08",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x09",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x0a",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x0b",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x0c",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x0d",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x12",
+    b"\x83\x9a\x64\x8c\x9b\x2d\x01\x13",
+    b"\xd6\x79\x09\x01",
+    b"\xd6\x79\x09\x04",
+    b"\xd6\x79\x09\x05",
+    b"\xd6\x79\x09\x06",
+    b"\xd6\x79\x09\x07",
+    b"\xd6\x79\x09\x08",
+    b"\xd6\x79\x09\x0a",
+    b"\xd6\x79\x09\x0b",
+    b"\xd6\x79\x09\x0c",
+    b"\xd6\x79\x09\x0d",
+    b"\xd6\x79\x09\x0f",
+];
 
 const CHROME_EXTENSIONS: &[Ext] = &[
     Ext::Grease,
@@ -284,7 +328,8 @@ const CHROME_EXTENSIONS: &[Ext] = &[
     Ext::PskModes,
     Ext::SupportedVersions,
     Ext::CompressCertificate,
-    Ext::Alps(17613),
+    Ext::Alps(ALPS_NEW),
+    Ext::TrustAnchors(CHROME_TRUST_ANCHORS),
     Ext::EchGrease,
     Ext::Grease,
 ];
@@ -349,7 +394,7 @@ pub static CHROME_120: FingerprintSpec = FingerprintSpec {
     extensions: CHROME_120_EXTENSIONS,
     groups: &[GREASE, GROUP_X25519, GROUP_P256, 0x0018],
     key_shares: &[KeyShareKind::Grease, KeyShareKind::X25519],
-    signature_algorithms: CHROME_SIGALGS,
+    signature_algorithms: CHROME_120_SIGALGS,
     delegated_credentials: &[],
     versions: &[GREASE, TLS13, TLS12],
     alpn: &["h2", "http/1.1"],
@@ -386,7 +431,7 @@ pub static EDGE: FingerprintSpec = FingerprintSpec {
     ],
     groups: &[GREASE, GROUP_X25519, GROUP_P256, 0x0018],
     key_shares: &[KeyShareKind::Grease, KeyShareKind::X25519],
-    signature_algorithms: CHROME_SIGALGS,
+    signature_algorithms: CHROME_120_SIGALGS,
     delegated_credentials: &[],
     versions: &[GREASE, TLS13, TLS12, 0x0302, 0x0301],
     alpn: &["h2", "http/1.1"],
@@ -424,7 +469,7 @@ pub static QQ: FingerprintSpec = FingerprintSpec {
     ],
     groups: &[GREASE, GROUP_X25519, GROUP_P256, 0x0018],
     key_shares: &[KeyShareKind::Grease, KeyShareKind::X25519],
-    signature_algorithms: CHROME_SIGALGS,
+    signature_algorithms: CHROME_120_SIGALGS,
     delegated_credentials: &[],
     versions: &[GREASE, TLS13, TLS12, 0x0302, 0x0301],
     alpn: &["h2", "http/1.1"],

@@ -855,6 +855,9 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   `external-controller-tls` (noted at `info`). The certificates in `tls.custom-certificates` are applied.
 - **Deprecated fingerprint names:** `chrome_psk`, the other `chrome_*` variants and `randomized` are read as `chrome`
   and `random`, noted at `info`.
+- **`client-fingerprint: chrome`:** the ClientHello of Chrome 155 to 159, with the ML-DSA signature algorithms and the
+  `trust_anchors` extension; mihomo sends Chrome 133's, which has neither. A server may answer `trust_anchors` by
+  leaving out an intermediate the browser has, so a chain that ends at one of the 15 Chrome lists there verifies.
 - **TProxy UDP** does not carry DSCP.
 - **`redir`:** the original destination is read on Linux, Android and macOS. On macOS IPv6 connections are read too,
   as in sing-box, where mihomo reads IPv4 only. Windows has no `redir`.

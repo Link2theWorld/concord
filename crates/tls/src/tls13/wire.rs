@@ -29,6 +29,7 @@ pub(crate) const EXT_PSK_KEY_EXCHANGE_MODES: u16 = 45;
 pub(crate) const EXT_SIGNATURE_ALGORITHMS_CERT: u16 = 50;
 pub(crate) const EXT_KEY_SHARE: u16 = 51;
 pub(crate) const EXT_QUIC_TRANSPORT_PARAMETERS: u16 = 57;
+pub(crate) const EXT_TRUST_ANCHORS: u16 = 0xca34;
 pub(crate) const EXT_ECH: u16 = 0xfe0d;
 pub(crate) const EXT_RENEGOTIATION_INFO: u16 = 0xff01;
 pub(crate) const TLS12: u16 = 0x0303;

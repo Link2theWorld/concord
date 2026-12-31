@@ -155,6 +155,9 @@
 
 - A TLS server that leaves out its intermediate certificate verifies when the intermediate is one of the 15 that Chrome
   names to servers. Servers may leave those out for a client that names them.
+- `client-fingerprint: chrome` sends the ClientHello of Chrome 155 to 159, for REALITY and for every other TLS node.
+  It lacked the ML-DSA signature algorithms and the trust anchor list. TLS nodes without REALITY, `naive` among them,
+  also send ALPS, which they left out.
 - Provider downloads send the user name and password of a URL as basic authorization, as mihomo does. They replace
   an `Authorization` set in `header`, and a redirect to another origin drops them.
 - `ruleSet.inspect` can download a rule set before the first `config.apply`.
