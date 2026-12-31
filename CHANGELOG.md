@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixes
+
+- A TLS server that leaves out its intermediate certificate verifies when the intermediate is one of the 15 that Chrome
+  names to servers. Servers may leave those out for a client that names them.
+
 ## 0.1.1
 
 ### Compatibility changes

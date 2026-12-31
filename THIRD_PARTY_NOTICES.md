@@ -91,6 +91,9 @@ Dependencies that need a note:
 - **`assets/ca-certificates.crt`** is embedded into the core as the CA bundle. The file in this repository is empty;
   CI fills it before building (Concord's `Check` job, and FlClash's build jobs for the copy they check out). If it is
   filled from Mozilla's root store, that data is MPL-2.0.
+- **`crates/tls/src/fingerprints/chrome-intermediates.pem`** holds the certificates of the Chrome Root Store's
+  `additional_certs` that have a `trust_anchor_id`, from https://github.com/chromium/chromium: BSD-3-Clause, Copyright
+  The Chromium Authors.
 
 ## Vendored crates
 

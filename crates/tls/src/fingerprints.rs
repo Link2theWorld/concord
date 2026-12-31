@@ -1,5 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
+use std::sync::LazyLock;
+
+use rustls_pki_types::CertificateDer;
 
 use crate::TlsError;
 use crate::tls13::wire::{TLS12, TLS13};
@@ -264,6 +267,11 @@ const BORING_ECH: EchGrease = EchGrease {
     aeads: &[0x0001],
     payload_lens: &[144, 176, 208, 240],
 };
+
+pub(crate) static CHROME_INTERMEDIATES: LazyLock<Vec<CertificateDer<'static>>> =
+    LazyLock::new(|| {
+        crate::parse_certificates(include_str!("fingerprints/chrome-intermediates.pem"))
+    });
 
 const CHROME_EXTENSIONS: &[Ext] = &[
     Ext::Grease,
