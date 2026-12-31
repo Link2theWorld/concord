@@ -2111,6 +2111,20 @@ impl SslContextBuilder {
         unsafe { ffi::SSL_CTX_set_permute_extensions(self.as_ptr(), enabled as _) }
     }
 
+    // Concord: the release has no accessor for the trust_anchors extension Chrome sends.
+    /// Asks servers for a certificate of one of these trust anchors, given as a series of IDs
+    /// that each follow their length in one byte.
+    #[corresponds(SSL_CTX_set1_requested_trust_anchors)]
+    pub fn set_requested_trust_anchors(&mut self, ids: &[u8]) -> Result<(), ErrorStack> {
+        unsafe {
+            cvt(ffi::SSL_CTX_set1_requested_trust_anchors(
+                self.as_ptr(),
+                ids.as_ptr(),
+                ids.len(),
+            ))
+        }
+    }
+
     /// Sets the context's supported signature verification algorithms.
     #[corresponds(SSL_CTX_set_verify_algorithm_prefs)]
     pub fn set_verify_algorithm_prefs(
@@ -4092,6 +4106,31 @@ impl SslRef {
         unsafe {
             ffi::SSL_set_enable_ech_grease(self.as_ptr(), enable);
         }
+    }
+
+    // Concord: the release has no accessors for the ALPS extension Chrome sends.
+    /// Offers application settings for `protocol`, which has to be in the ALPN list too.
+    #[corresponds(SSL_add_application_settings)]
+    pub fn add_application_settings(
+        &mut self,
+        protocol: &[u8],
+        settings: &[u8],
+    ) -> Result<(), ErrorStack> {
+        unsafe {
+            cvt(ffi::SSL_add_application_settings(
+                self.as_ptr(),
+                protocol.as_ptr(),
+                protocol.len(),
+                settings.as_ptr(),
+                settings.len(),
+            ))
+        }
+    }
+
+    /// Sets whether ALPS goes under its new codepoint, the default, or its old one.
+    #[corresponds(SSL_set_alps_use_new_codepoint)]
+    pub fn set_alps_use_new_codepoint(&mut self, use_new: bool) {
+        unsafe { ffi::SSL_set_alps_use_new_codepoint(self.as_ptr(), use_new.into()) }
     }
 
     /// Sets the compliance policy on `SSL`.

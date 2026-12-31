@@ -1,14 +1,16 @@
 //! The fixtures are `HandshakeState.Hello.Raw` after `UClient(nil, &Config{ServerName: "example.com"}, id)`
 //! and `BuildHandshakeState()` in metacubex/utls v1.9.0-alpha.1, with `HelloFirefox_148` and `HelloSafari_26_3`.
+//! Chrome's is what Chrome 159.0.8154.113 on macOS sent a listener at `https://localhost`.
 
 use tokio::io::{AsyncReadExt, duplex};
 
-use super::hello::reality_hello;
+use super::hello::{boring_hello, reality_hello};
 use crate::fingerprints::{ClientFingerprint, GROUP_X25519, GROUP_X25519_MLKEM768};
 use crate::{RealityOptions, TlsConnector, TlsOptions, TrustStore};
 
 const FIREFOX_148: &str = include_str!("data/utls-firefox-148.hex");
 const SAFARI_26_3: &str = include_str!("data/utls-safari-26.3.hex");
+const CHROME_159: &str = include_str!("data/chrome-159.hex");
 
 fn u16_at(bytes: &[u8], at: usize) -> usize {
     usize::from(bytes[at]) << 8 | usize::from(bytes[at + 1])
@@ -66,7 +68,7 @@ fn normalised(mut hello: Vec<u8>) -> Vec<u8> {
     for (kind, start, len) in extensions(&hello) {
         ungrease(&mut hello, start - 4);
         let (first, end) = match kind {
-            10 => (start + 2, start + len),
+            10 | 13 => (start + 2, start + len),
             43 => (start + 1, start + len),
             _ => (0, 0),
         };
@@ -109,6 +111,34 @@ fn safari_hello_matches_utls_safari_26_3() {
         hex::encode(normalised(reality_hello(ClientFingerprint::Safari, true))),
         hex::encode(normalised(fixture(SAFARI_26_3)))
     );
+}
+
+fn sorted_without_name_and_ech_payload(hello: Vec<u8>) -> (String, Vec<(usize, String)>) {
+    let hello = normalised(hello);
+    let found = extensions(&hello);
+    let head = hex::encode(&hello[4..found[0].1 - 6]);
+    let mut bodies: Vec<_> = found
+        .into_iter()
+        .filter(|(kind, _, _)| *kind != 0)
+        .map(|(kind, start, len)| {
+            let end = match kind {
+                0xfe0d => start + 8 + u16_at(&hello, start + 6),
+                _ => start + len,
+            };
+            (kind, hex::encode(&hello[start..end]))
+        })
+        .collect();
+    bodies.sort();
+    (head, bodies)
+}
+
+#[tokio::test]
+async fn chrome_hellos_match_chrome_159() {
+    let chrome = sorted_without_name_and_ech_payload(fixture(CHROME_159));
+    let reality = reality_hello(ClientFingerprint::Chrome, true);
+    assert_eq!(sorted_without_name_and_ech_payload(reality), chrome);
+    let tls = boring_hello(ClientFingerprint::Chrome, "example.com").await;
+    assert_eq!(sorted_without_name_and_ech_payload(tls), chrome);
 }
 
 async fn hello_on_the_wire(fingerprint: ClientFingerprint) -> Vec<u8> {
