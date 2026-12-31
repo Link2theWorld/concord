@@ -6,6 +6,7 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs as rustls_aws_lc};
 use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use webpki::{EndEntityCert, KeyUsage};
 
+use crate::fingerprints::CHROME_INTERMEDIATES;
 use crate::{TlsError, TlsOptions, TrustStore};
 
 const BROWSER_NAMES: [&str; 10] = [
@@ -122,12 +123,12 @@ impl CertPolicy {
             return self.verify_pin(pin, chain, server_name, now);
         }
         if let Some(name) = &self.name_verify {
-            return self.verify_path(chain, self.trust.anchors(), name, now);
+            return self.verify_chain(chain, name, now);
         }
         if self.skip {
             return Ok(());
         }
-        self.verify_path(chain, self.trust.anchors(), server_name, now)
+        self.verify_chain(chain, server_name, now)
     }
 
     /// A rejected ECH offer's outer handshake: its `retry_configs` choose who later dials
@@ -138,7 +139,7 @@ impl CertPolicy {
         public_name: &ServerName<'_>,
         now: UnixTime,
     ) -> Result<(), TlsError> {
-        self.verify_path(chain, self.trust.anchors(), public_name, now)
+        self.verify_chain(chain, public_name, now)
     }
 
     fn verify_pin(
@@ -163,6 +164,28 @@ impl CertPolicy {
         let name = self.name_verify.as_ref().unwrap_or(server_name);
         let upto = chain.get(..index).unwrap_or(chain);
         self.verify_path(upto, std::slice::from_ref(&anchor), name, now)
+    }
+
+    /// A server that finds its intermediate in a hello's `trust_anchors` may leave it out.
+    fn verify_chain(
+        &self,
+        chain: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        now: UnixTime,
+    ) -> Result<(), TlsError> {
+        let anchors = self.trust.anchors();
+        self.verify_path(chain, anchors, name, now).or_else(|err| {
+            if chain.is_empty() {
+                return Err(err);
+            }
+            let completed: Vec<_> = chain
+                .iter()
+                .chain(&*CHROME_INTERMEDIATES)
+                .cloned()
+                .collect();
+            self.verify_path(&completed, anchors, name, now)
+                .map_err(|_| err)
+        })
     }
 
     fn verify_path(

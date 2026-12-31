@@ -58,6 +58,27 @@ fn chains_through_an_intermediate_verify() {
 }
 
 #[test]
+fn a_leaf_sent_without_an_intermediate_chrome_ships_verifies() {
+    let mut chain = crate::parse_certificates(include_str!("data/dns-google.pem"));
+    let root = chain.pop().unwrap();
+    let options = TlsOptions::default();
+    let now = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_800_000_000));
+    let trusting = |custom| {
+        let trust = TrustStore::from_parts(Vec::new(), b"", custom);
+        CertPolicy::new(&options, trust).unwrap()
+    };
+    let policy = trusting(vec![root]);
+    policy.verify(&chain, &name("dns.google"), now).unwrap();
+    assert!(policy.verify(&chain, &name("other.test"), now).is_err());
+    let without_the_root = trusting(Vec::new());
+    assert!(
+        without_the_root
+            .verify(&chain, &name("dns.google"), now)
+            .is_err()
+    );
+}
+
+#[test]
 fn skip_cert_verify_accepts_anything() {
     let ca = Ca::new();
     let stranger = Ca::new();

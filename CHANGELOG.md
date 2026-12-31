@@ -153,6 +153,8 @@
 
 ### Fixes
 
+- A TLS server that leaves out its intermediate certificate verifies when the intermediate is one of the 15 that Chrome
+  names to servers. Servers may leave those out for a client that names them.
 - Provider downloads send the user name and password of a URL as basic authorization, as mihomo does. They replace
   an `Authorization` set in `header`, and a redirect to another origin drops them.
 - `ruleSet.inspect` can download a rule set before the first `config.apply`.
