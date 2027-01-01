@@ -212,6 +212,17 @@ impl Outbound for Naive {
         uot::session(stream, version, hint, self.dialer.tasks())
     }
 
+    fn set_sessions_aside(&self) {
+        for slot in lock(&self.slots).iter() {
+            if let (Some(conn), _) = slot.get(|_| true) {
+                conn.set_aside();
+            }
+        }
+        for conn in &lock(&self.retired).conns {
+            conn.check();
+        }
+    }
+
     fn reset_sessions(&self) {
         let mut retired = lock(&self.retired);
         retired.resets.bump();

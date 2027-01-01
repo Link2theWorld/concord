@@ -77,6 +77,10 @@ impl Outbound for Muxed {
         self.client.reset();
     }
 
+    fn set_sessions_aside(&self) {
+        self.inner.set_sessions_aside();
+    }
+
     fn link_changed(&self) {
         self.inner.link_changed();
     }
@@ -154,6 +158,7 @@ mod tests {
     struct Heard {
         closed: Reject,
         links: AtomicUsize,
+        aside: AtomicUsize,
     }
 
     #[async_trait]
@@ -174,21 +179,28 @@ mod tests {
             self.closed.associate(cx, hint).await
         }
 
+        fn set_sessions_aside(&self) {
+            self.aside.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn link_changed(&self) {
             self.links.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     #[tokio::test]
-    async fn a_link_change_reaches_the_node_under_the_mux() {
+    async fn a_network_change_reaches_the_node_under_the_mux() {
         let tracked = crate::testing::Tracked::new();
         let inner = Arc::new(Heard {
             closed: Reject::new("inner", OutboundKind::Reject),
             links: AtomicUsize::new(0),
+            aside: AtomicUsize::new(0),
         });
         let muxed = wrap(inner.clone(), &SmuxOpts::default(), &tracked.tasks, None).unwrap();
         muxed.link_changed();
         assert_eq!(inner.links.load(Ordering::SeqCst), 1);
+        muxed.set_sessions_aside();
+        assert_eq!(inner.aside.load(Ordering::SeqCst), 1);
     }
 
     struct MeshInner {

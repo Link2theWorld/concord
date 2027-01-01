@@ -611,6 +611,43 @@ async fn echoed(rig: &Rig, target: SocketAddr) -> std::io::Result<TcpStream> {
     Ok(stream)
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_network_change_moves_new_flows_to_another_connection_and_ends_none() {
+    let tcp = tcp_echo().await;
+    let port = port_to_bind_later();
+    let rig = Rig::new();
+    rig.apply(&format!(
+        "proxies:\n  - {{name: out, type: hysteria2, server: 127.0.0.1, port: {port}, password: secret, skip-cert-verify: true}}\nlisteners:\n  - {{name: in, type: hysteria2, listen: 127.0.0.1, port: {port}, users: {{alice: secret}}}}\nrules:\n  - IN-NAME,in,DIRECT\n  - MATCH,out\n"
+    ))
+    .await
+    .unwrap();
+    rig.engine.start_listeners().await;
+    // The client side's port of each connection that brought the listener a flow.
+    let carriers = || {
+        let mut ports: Vec<_> = lock(&rig.events.seen)
+            .iter()
+            .filter_map(|event| match event {
+                CoreEvent::Request(record) if &*record.meta.inbound.name == "in" => {
+                    Some(record.meta.src.port())
+                }
+                _ => None,
+            })
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports.len()
+    };
+
+    let mut before = echoed(&rig, tcp).await.unwrap();
+    drop(echoed(&rig, tcp).await.unwrap());
+    assert!(eventually(|| carriers() == 1).await, "{}", flows(&rig));
+    rig.engine.network_changed();
+    drop(echoed(&rig, tcp).await.unwrap());
+    assert!(eventually(|| carriers() == 2).await, "{}", flows(&rig));
+    round_trip(&mut before).await;
+    rig.engine.shutdown().await;
+}
+
 /// Every flow the rig has listed, a failed dial among them, and how each ended.
 fn flows(rig: &Rig) -> String {
     lock(&rig.events.seen)

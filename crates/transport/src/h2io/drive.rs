@@ -16,6 +16,7 @@ use super::{h2_io_error, handshake_split};
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const AT_RISK: Duration = Duration::from_secs(10);
 const HUNG: Duration = Duration::from_secs(10);
+const SILENT: Duration = Duration::from_secs(3);
 
 /// A client connection's liveness: when it last read, whether it is closing or has ended, and
 /// whether a stream reset on it still awaits a PING's answer.
@@ -26,6 +27,8 @@ pub struct Activity {
     closing: AtomicBool,
     signal: tokio::sync::Notify,
     reset_unanswered: AtomicBool,
+    ping_now: AtomicBool,
+    silent: AtomicBool,
 }
 
 impl Activity {
@@ -37,6 +40,8 @@ impl Activity {
             closing: AtomicBool::new(false),
             signal: tokio::sync::Notify::new(),
             reset_unanswered: AtomicBool::new(false),
+            ping_now: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
         })
     }
 
@@ -65,8 +70,20 @@ impl Activity {
     /// open on a connection quiet past Chromium's at-risk threshold sends a PING ahead of it.
     pub fn before_stream(&self) {
         if self.idle() >= AT_RISK {
+            self.check();
+        } else {
             self.signal.notify_one();
         }
+    }
+
+    /// False once a PING has gone [`SILENT`] with nothing read: a new stream is better off elsewhere.
+    pub fn answering(&self) -> bool {
+        !self.silent.load(Ordering::Relaxed)
+    }
+
+    pub fn check(&self) {
+        self.ping_now.store(true, Ordering::Relaxed);
+        self.signal.notify_one();
     }
 
     /// Drops the connection and every stream on it.
@@ -167,7 +184,7 @@ impl AsyncRead for ReadStamp {
 }
 
 /// Chromium's liveness check in place of periodic PINGs: a PING goes out only ahead of a
-/// stream (see [`Activity::before_stream`]), and the connection is dropped when nothing has
+/// stream ([`Activity::before_stream`]) or a `check`, and the connection is dropped when nothing has
 /// been read for the hung interval after it.
 pub(crate) fn spawn_checked_connection(
     tasks: &Tasks,
@@ -181,15 +198,47 @@ pub(crate) fn spawn_checked_connection(
     });
 }
 
+/// Runs `conn` until it needs a PING; false once it has ended or is to close.
+async fn needs_ping(
+    mut conn: Pin<&mut SplitConnection<BoxRead, Bytes>>,
+    activity: &Activity,
+) -> bool {
+    let mut opened = Instant::now();
+    let mut due: Option<Instant> = None;
+    loop {
+        if activity.ping_now.swap(false, Ordering::Relaxed) {
+            return true;
+        }
+        tokio::select! {
+            _ = conn.as_mut() => return false,
+            () = activity.signal.notified() => {
+                if activity.closing.load(Ordering::Relaxed) {
+                    return false;
+                }
+                opened = Instant::now();
+                due.get_or_insert(opened + AT_RISK);
+            }
+            () = tokio::time::sleep_until(due.unwrap_or(opened)), if due.is_some() => {
+                let last_read = activity.last_read();
+                if last_read >= opened {
+                    due = None;
+                    continue;
+                }
+                let at_risk = last_read + AT_RISK;
+                if Instant::now() >= at_risk {
+                    return true;
+                }
+                due = Some(at_risk);
+            }
+        }
+    }
+}
+
 async fn drive_checked(conn: h2::client::SplitConnection<BoxRead, Bytes>, activity: &Activity) {
     let mut conn = Box::pin(conn);
     let mut pings = conn.ping_pong();
     loop {
-        tokio::select! {
-            _ = conn.as_mut() => return,
-            () = activity.signal.notified() => {}
-        }
-        if activity.closing.load(Ordering::Relaxed) {
+        if !needs_ping(conn.as_mut(), activity).await {
             return;
         }
         let Some(pings) = pings.as_mut() else {
@@ -201,7 +250,8 @@ async fn drive_checked(conn: h2::client::SplitConnection<BoxRead, Bytes>, activi
         // interval, or since the previous check; streams opening meanwhile do not move the deadline.
         let mut last_check = Instant::now();
         let check = tokio::time::sleep_until(last_check + HUNG);
-        tokio::pin!(check);
+        let silent = tokio::time::sleep_until(last_check + SILENT);
+        tokio::pin!(check, silent);
         loop {
             tokio::select! {
                 _ = conn.as_mut() => return,
@@ -210,7 +260,15 @@ async fn drive_checked(conn: h2::client::SplitConnection<BoxRead, Bytes>, activi
                         return;
                     }
                     activity.touch();
+                    activity.silent.store(false, Ordering::Relaxed);
                     break;
+                }
+                () = &mut silent => {
+                    let last_read = activity.last_read();
+                    let quiet = Instant::now() >= last_read + SILENT;
+                    activity.silent.store(quiet, Ordering::Relaxed);
+                    let next = if quiet { Instant::now() } else { last_read };
+                    silent.as_mut().reset(next + SILENT);
                 }
                 () = &mut check => {
                     let (now, last_read) = (Instant::now(), activity.last_read());

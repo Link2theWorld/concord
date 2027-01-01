@@ -384,6 +384,63 @@ async fn a_server_that_takes_no_tunnels_is_not_dialled_again() {
     assert_eq!(server.seen.connections.load(Ordering::Relaxed), 1);
 }
 
+#[tokio::test]
+async fn set_aside_a_connection_keeps_its_tunnels_and_new_ones_go_elsewhere() {
+    let server = server(Answer::Padded).await;
+    let node = built(server.addr.port(), json!({})).unwrap();
+    let mut old = live_tunnel(&node).await;
+    node.set_sessions_aside();
+    let mut new = live_tunnel(&node).await;
+    assert_eq!(server.seen.connections.load(Ordering::Relaxed), 2);
+    let _third = live_tunnel(&node).await;
+    assert_eq!(server.seen.connections.load(Ordering::Relaxed), 2);
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+    carries(&mut old).await;
+    carries(&mut new).await;
+}
+
+/// Carries connections to `to` until `cut`, then leaves those it has open and moves no byte of
+/// theirs, as a path the device has left does.
+async fn relay(to: SocketAddr) -> (u16, Arc<tokio::sync::Notify>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let cutting = cut.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut near, _) = listener.accept().await.unwrap();
+            let cut = cutting.clone();
+            tokio::spawn(async move {
+                let mut far = TcpStream::connect(to).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    () = cut.notified() => std::future::pending().await,
+                }
+            });
+        }
+    });
+    (port, cut)
+}
+
+#[tokio::test]
+async fn a_dead_connection_set_aside_delays_no_new_tunnel_and_fails_its_own() {
+    let server = server(Answer::Padded).await;
+    let (port, cut) = relay(server.addr).await;
+    let node = built(port, json!({})).unwrap();
+    let mut old = live_tunnel(&node).await;
+    cut.notify_waiters();
+    node.set_sessions_aside();
+    let begun = std::time::Instant::now();
+    let _new = live_tunnel(&node).await;
+    assert!(begun.elapsed() < std::time::Duration::from_secs(2));
+    let mut byte = [0; 1];
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(13),
+        old.read_exact(&mut byte),
+    );
+    assert!(ended.await.expect("the old tunnel waits on").is_err());
+}
+
 #[test]
 fn an_unknown_udp_over_tcp_version_fails_the_build() {
     let built = built(

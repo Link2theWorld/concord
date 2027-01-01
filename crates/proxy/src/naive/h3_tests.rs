@@ -628,6 +628,20 @@ async fn quic_tunnels_past_the_server_s_limit_go_to_another_connection() {
     assert_eq!(seen.connections.load(Ordering::Relaxed), 3);
 }
 
+#[tokio::test]
+async fn set_aside_a_quic_connection_keeps_its_tunnels_and_new_ones_go_elsewhere() {
+    let (seen, port, _endpoint) = h3_server(None).await;
+    let node = quic_node(port);
+    let mut old = held_tunnel(&*node).await;
+    node.set_sessions_aside();
+    let _new = held_tunnel(&*node).await;
+    assert_eq!(seen.connections.load(Ordering::Relaxed), 2);
+    let mut byte = [0; 1];
+    old.write_all(b"b").await.unwrap();
+    old.read_exact(&mut byte).await.unwrap();
+    assert_eq!(&byte, b"b");
+}
+
 /// A tunnel to `node` that has carried a byte both ways.
 async fn held_tunnel(node: &dyn Outbound) -> BoxStream {
     let env = test_env();

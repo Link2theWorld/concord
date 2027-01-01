@@ -3,6 +3,7 @@
 mod bbr;
 mod congestion;
 mod obfs;
+mod path_watch;
 mod release;
 mod session_socket;
 mod sessions;
@@ -26,6 +27,7 @@ pub use self::bbr::{BbrProfile, factory as bbr_factory};
 pub use self::congestion::{Brutal, SwitchFactory};
 pub use self::obfs::GeckoRange;
 use self::obfs::{Gecko, Salamander, WeChat, XPlus};
+pub use self::path_watch::PathWatch;
 pub use self::release::{Released, release_endpoint};
 pub use self::session_socket::SessionSocket;
 pub use self::sessions::{Fragment, Inbox, Sessions};

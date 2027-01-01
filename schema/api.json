@@ -4958,7 +4958,7 @@
         },
         "interfaceChanged": {
           "type": "boolean",
-          "description": "The default network changed: connections over the old one are closed.",
+          "description": "The default network changed: connections over the old one are closed. Without it the\nnodes' shared connections take no new streams, and close only if their server no longer\nanswers.",
           "default": false
         }
       }

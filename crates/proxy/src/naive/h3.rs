@@ -7,7 +7,7 @@ use ::h3::error::{Code, StreamError};
 use bytes::Bytes;
 use concord_common::{BoxStream, DialCx};
 use concord_config::proxy::NaiveOpts;
-use concord_quic::{BbrProfile, ObfsSpec, QuicConn, Transport, bbr_factory, bbr_window};
+use concord_quic::{BbrProfile, ObfsSpec, PathWatch, QuicConn, Transport, bbr_factory, bbr_window};
 use concord_transport::h2io::ResponseCheck;
 use concord_transport::h3io::{H3Body, H3Response, H3Writer, RecvStream, SendStream, h3_io_error};
 use http::Request;
@@ -85,6 +85,7 @@ pub(super) struct Session {
     requests: Requests,
     driver: JoinHandle<()>,
     going_away: AtomicBool,
+    path: Arc<PathWatch>,
     /// Streams about to open, which the peer's limit does not count yet.
     opening: Arc<AtomicUsize>,
 }
@@ -117,17 +118,23 @@ impl Session {
         let driver = link.tasks.spawn(async move {
             let _ = driver.wait_idle().await;
         });
+        let path = PathWatch::start(&quic.conn, &quic.tasks);
         Ok(Arc::new(Session {
             quic,
             requests,
             driver,
             going_away: AtomicBool::new(false),
+            path,
             opening: Arc::default(),
         }))
     }
 
     pub(super) fn usable(&self) -> bool {
-        self.quic.conn.close_reason().is_none() && !self.going_away.load(Ordering::Relaxed)
+        self.path.usable() && !self.going_away.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_aside(&self) {
+        self.path.set_aside();
     }
 
     pub(super) fn reserve(&self) -> Option<Place> {
@@ -162,6 +169,7 @@ impl Session {
         request: Request<()>,
         place: Option<Place>,
     ) -> io::Result<Opened> {
+        self.path.used();
         let stream = self
             .requests
             .clone()

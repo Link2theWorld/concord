@@ -485,6 +485,10 @@ impl Outbounds {
         self.each_leaf(|outbound| outbound.reset_sessions());
     }
 
+    pub fn set_sessions_aside(&self) {
+        self.each_leaf(|outbound| outbound.set_sessions_aside());
+    }
+
     pub fn link_changed(&self) {
         self.each_leaf(|outbound| outbound.link_changed());
     }

@@ -650,6 +650,87 @@ async fn a_peer_that_answers_pings_stays_up() {
     assert!(!activity.ended());
 }
 
+/// A checked connection to a server that answers nothing once `silent` is set.
+async fn checked_to(silent: Arc<std::sync::atomic::AtomicBool>) -> Arc<Activity> {
+    use std::sync::atomic::Ordering;
+    let (near, mut wire) = duplex(1 << 20);
+    let (mut inner, far) = duplex(1 << 20);
+    tokio::spawn(async move {
+        let mut conn = h2::server::handshake(far).await.unwrap();
+        while conn.accept().await.is_some() {}
+    });
+    tokio::spawn(async move {
+        let (mut out, mut back) = ([0; 4096], [0; 4096]);
+        loop {
+            tokio::select! {
+                Ok(n) = wire.read(&mut out) => {
+                    if n == 0 {
+                        return;
+                    }
+                    if !silent.load(Ordering::Relaxed) {
+                        inner.write_all(&out[..n]).await.unwrap();
+                    }
+                }
+                Ok(n) = inner.read(&mut back) => wire.write_all(&back[..n]).await.unwrap(),
+            }
+        }
+    });
+    let tasks = concord_common::Tasks::current(Default::default(), Default::default());
+    let (sender, activity) =
+        checked_handshake(&client_builder_within(None), Box::new(near), &tasks)
+            .await
+            .unwrap();
+    tokio::spawn(async move {
+        let _sender = sender;
+        std::future::pending::<()>().await;
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    activity
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_stream_waiting_on_a_silent_peer_is_enough_to_drop_it() {
+    let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let activity = checked_to(silent.clone()).await;
+    silent.store(true, std::sync::atomic::Ordering::Relaxed);
+    activity.before_stream();
+    tokio::time::sleep(Duration::from_secs(18)).await;
+    assert!(
+        !activity.ended(),
+        "the peer got less than the hung interval"
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(activity.ended(), "the stream waits on a peer that is gone");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_no_stream_waits_on_is_left_alone() {
+    let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let activity = checked_to(silent.clone()).await;
+    silent.store(true, std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!activity.ended());
+    assert!(activity.answering());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_finds_a_dead_peer_and_spares_a_live_one() {
+    let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let activity = checked_to(silent.clone()).await;
+    activity.check();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(!activity.ended() && activity.answering());
+
+    silent.store(true, std::sync::atomic::Ordering::Relaxed);
+    activity.check();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(activity.answering());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!activity.answering() && !activity.ended());
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(activity.ended());
+}
+
 const SETTINGS: [u8; 9] = [0, 0, 0, 4, 0, 0, 0, 0, 0];
 const WINDOW_UPDATE: [u8; 13] = [0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 

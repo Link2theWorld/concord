@@ -399,7 +399,9 @@ dto! {
         /// Socket addresses of the resolvers the system now uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub dns_servers: Option<Vec<String>>,
-        /// The default network changed: connections over the old one are closed.
+        /// The default network changed: connections over the old one are closed. Without it the
+        /// nodes' shared connections take no new streams, and close only if their server no longer
+        /// answers.
         #[serde(default)]
         pub interface_changed: bool,
     }

@@ -137,7 +137,10 @@ impl Session {
     /// A GOAWAY already read takes the connection out of use before a stream is asked of it, as
     /// Chromium's `MakeUnavailable` on receipt (`spdy_session.cc:2982`).
     pub(super) fn usable(&self) -> bool {
-        if self.activity.ended() || self.going_away.load(Ordering::Relaxed) {
+        if self.activity.ended()
+            || !self.activity.answering()
+            || self.going_away.load(Ordering::Relaxed)
+        {
             return false;
         }
         let mut cx = Context::from_waker(Waker::noop());
@@ -161,6 +164,11 @@ impl Session {
             return unprocessed(h2_io_error(err));
         }
         h2_io_error(err)
+    }
+
+    pub(super) fn set_aside(&self) {
+        self.going_away.store(true, Ordering::Relaxed);
+        self.activity.check();
     }
 
     /// A server that takes no streams at all for now is waited for rather than dialled again.

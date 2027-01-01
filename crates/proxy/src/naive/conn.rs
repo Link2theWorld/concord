@@ -117,6 +117,21 @@ impl Retired {
         }
     }
 
+    pub(super) fn check(&self) {
+        match self {
+            Retired::H2(activity) => {
+                if let Some(activity) = activity.upgrade() {
+                    activity.check();
+                }
+            }
+            Retired::H3(session) => {
+                if let Some(session) = session.upgrade() {
+                    session.set_aside();
+                }
+            }
+        }
+    }
+
     pub(super) fn close(&self) {
         match self {
             Retired::H2(activity) => {
@@ -145,6 +160,13 @@ impl Conn {
         match self {
             Conn::H2(session) => session.usable(),
             Conn::H3(session) => session.usable(),
+        }
+    }
+
+    pub(super) fn set_aside(&self) {
+        match self {
+            Conn::H2(session) => session.set_aside(),
+            Conn::H3(session) => session.set_aside(),
         }
     }
 

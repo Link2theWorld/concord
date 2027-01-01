@@ -162,7 +162,7 @@ impl UdpPoller for Writable {
     clippy::disallowed_methods,
     reason = "the test binds the loopback port it releases"
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Served {
@@ -228,7 +228,7 @@ mod tests {
         releases_at_once(served.endpoint, served.released, served.addr).await;
     }
 
-    fn tls() -> (quinn::ServerConfig, quinn::ClientConfig) {
+    pub(crate) fn tls() -> (quinn::ServerConfig, quinn::ClientConfig) {
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());

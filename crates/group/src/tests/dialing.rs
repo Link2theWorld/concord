@@ -404,7 +404,7 @@ async fn a_reject_variant_is_built_in_and_keeps_its_name() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_link_change_reaches_every_node_and_a_session_reset_none() {
+async fn a_network_change_reaches_every_node_and_a_session_reset_none() {
     let rig = Rig::new(
         "proxies:
   - {name: a, type: direct}
@@ -418,4 +418,8 @@ proxy-groups:
     assert_eq!((links("a"), links("b")), (0, 0));
     rig.out.link_changed();
     assert_eq!((links("a"), links("b")), (1, 1));
+    let asides = |name: &str| rig.book.get(name).asides.load(Ordering::SeqCst);
+    assert_eq!((asides("a"), asides("b")), (0, 0));
+    rig.out.set_sessions_aside();
+    assert_eq!((asides("a"), asides("b")), (1, 1));
 }

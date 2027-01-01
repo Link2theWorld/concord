@@ -138,6 +138,7 @@ impl Hysteria {
             |conn| &conn.shared.quic.conn,
         )
         .await?;
+        conn.shared.used();
         let mut stream = QuicStream::new(send, recv, Box::new(conn.clone()));
         stream.write_all(&client_request(udp, host, port)?).await?;
         Ok((conn, stream))
@@ -192,6 +193,12 @@ impl Outbound for Hysteria {
             conn,
             &self.link.tasks,
         )))
+    }
+
+    fn set_sessions_aside(&self) {
+        if let (Some(conn), _) = self.current.get(|_| true) {
+            conn.shared.set_aside();
+        }
     }
 
     fn reset_sessions(&self) {

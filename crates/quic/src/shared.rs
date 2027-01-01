@@ -5,6 +5,7 @@ use quinn::VarInt;
 use tokio::task::JoinHandle;
 
 use crate::QuicConn;
+use crate::path_watch::PathWatch;
 
 /// Hands a connection's datagrams to the UDP sessions they belong to.
 pub trait DatagramHub: Send + Sync + 'static {
@@ -21,6 +22,7 @@ pub struct SharedConn<H: DatagramHub> {
     pub quic: QuicConn,
     pub hub: Arc<H>,
     reader: JoinHandle<()>,
+    path: Arc<PathWatch>,
 }
 
 impl<H: DatagramHub> SharedConn<H> {
@@ -35,11 +37,27 @@ impl<H: DatagramHub> SharedConn<H> {
                 hub.close_all();
             })
         };
-        SharedConn { quic, hub, reader }
+        let path = PathWatch::start(&quic.conn, &quic.tasks);
+        SharedConn {
+            quic,
+            hub,
+            reader,
+            path,
+        }
     }
 
     pub fn alive(&self) -> bool {
-        self.quic.conn.close_reason().is_none()
+        self.path.usable()
+    }
+
+    /// See [`PathWatch::used`].
+    pub fn used(&self) {
+        self.path.used();
+    }
+
+    /// See [`PathWatch::set_aside`].
+    pub fn set_aside(&self) {
+        self.path.set_aside();
     }
 
     pub fn close(&self) {

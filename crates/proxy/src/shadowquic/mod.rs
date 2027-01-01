@@ -174,6 +174,7 @@ impl ShadowQuic {
         let conn = self.offer(cx).await?;
         match conn.shared.quic.conn.open_bi().await {
             Ok((send, recv)) => {
+                conn.shared.used();
                 let mut stream = QuicStream::new(send, recv, Box::new(conn.clone()));
                 stream.write_all(&request(command, target)?).await?;
                 Ok((conn, stream))
@@ -221,6 +222,12 @@ impl Outbound for ShadowQuic {
             conn,
             &self.link.tasks,
         )))
+    }
+
+    fn set_sessions_aside(&self) {
+        if let (Some(conn), _) = self.current.get(|_| true) {
+            conn.shared.set_aside();
+        }
     }
 
     fn reset_sessions(&self) {

@@ -230,6 +230,7 @@ impl Outbound for Hysteria2 {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let (conn, send, recv) = self.open_stream(cx).await?;
+        conn.shared.used();
         let head = wire::tcp_request(&dst.to_string());
         let stream = HeadFirst::new(QuicStream::new(send, recv, Box::new(conn)), head);
         Ok(Box::new(Kick::new(hy2_stream(stream))))
@@ -244,9 +245,16 @@ impl Outbound for Hysteria2 {
         if !conn.udp {
             return Err(io::Error::other("UDP disabled by server"));
         }
+        conn.shared.used();
         let quic = conn.shared.quic.conn.clone();
         let hub = conn.shared.hub.clone();
         Ok(Arc::new(Hy2Packets::new(quic, &hub, self.udp_mtu, conn)?))
+    }
+
+    fn set_sessions_aside(&self) {
+        if let (Some(conn), _) = self.current.get(|_| true) {
+            conn.shared.set_aside();
+        }
     }
 
     fn reset_sessions(&self) {
@@ -717,6 +725,22 @@ mod tests {
             );
             assert!(outcome.is_err(), "{extra}");
         }
+    }
+
+    #[tokio::test]
+    async fn set_aside_a_connection_stays_open_and_the_next_dial_makes_another() {
+        let (port, accepted, _server) = accepting_server(|_| {});
+        let tracked = crate::testing::Tracked::new();
+        let built = tracked_hy2(port, &tracked);
+        let env = crate::testing::test_env();
+        let cx = DialCx::new(&env, Initiator::Other, None);
+        let old = built.offer(&cx).await.unwrap();
+        built.set_sessions_aside();
+        let new = built.offer(&cx).await.unwrap();
+        assert!(Arc::ptr_eq(&new, &built.offer(&cx).await.unwrap()));
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!old.alive() && new.alive());
+        assert!(old.shared.quic.conn.close_reason().is_none());
     }
 
     fn tracked_hy2(port: u16, tracked: &crate::testing::Tracked) -> Arc<Hysteria2> {

@@ -882,8 +882,9 @@ naiveproxy does:
 
 UDP needs `udp-over-tcp`, as in sing-box; without it the node does not offer UDP. naiveproxy's preamble (a few
 requests on a new connection before the tunnels) and its tunnel rotation are not done; cronet-go does neither. When
-the network changes, the node drops its HTTP/2 connections without a GOAWAY frame, where Chromium sends one first;
-HTTP/3 connections are closed with a CONNECTION_CLOSE.
+the default network changes, the node drops its HTTP/2 connections without a GOAWAY frame, where Chromium sends one
+first; HTTP/3 connections are closed with a CONNECTION_CLOSE. On a network change that may have left them working, they
+take no new tunnels and close only if the server no longer answers, as Chromium's sessions do.
 
 ## `linux-musl` Builds
 

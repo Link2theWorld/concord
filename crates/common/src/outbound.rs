@@ -200,6 +200,10 @@ pub trait Outbound: Send + Sync + 'static {
 
     fn reset_sessions(&self) {}
 
+    /// The device's network may have changed. A pooled connection takes no new streams after
+    /// this, and keeps the ones it has for as long as its peer answers.
+    fn set_sessions_aside(&self) {}
+
     /// The device's network changed under the core, or the TUN came up and sockets opened before
     /// it would follow its routes. A node that keeps sockets of its own (Tailscale) opens its UDP
     /// sockets again; `reset_sessions` comes too, for pooled sessions.

@@ -614,9 +614,18 @@ impl Engine {
         }
     }
 
+    /// The host saw the network change but not whether the default one moved, so a node's pooled
+    /// connections are set aside rather than closed.
+    pub fn network_changed(&self) {
+        if let Some(outbounds) = self.outbounds() {
+            outbounds.set_sessions_aside();
+        }
+        self.refresh_network();
+    }
+
     /// A DNS connection opened over the network the device left may stay open and never answer,
     /// so the upstream connections go with the cached answers.
-    pub fn network_changed(&self) {
+    fn refresh_network(&self) {
         self.shared.platform.network_changed();
         self.reset_resolver_connections();
         self.clear_dns_cache();
@@ -630,7 +639,7 @@ impl Engine {
     /// hang until TCP gives up on them, the probes among them, so the epoch moves.
     pub fn reset_network(&self) {
         self.close_all_connections();
-        self.network_changed();
+        self.refresh_network();
         if let Some(outbounds) = self.outbounds() {
             outbounds.reset_sessions();
             outbounds.link_changed();

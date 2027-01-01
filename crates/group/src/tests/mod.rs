@@ -47,6 +47,7 @@ pub struct Behavior {
     pub status: AtomicU16,
     pub connects: AtomicUsize,
     pub links: AtomicUsize,
+    pub asides: AtomicUsize,
     pub requests: AtomicUsize,
     pub last_request: Mutex<String>,
     pub dialer: Mutex<Option<String>>,
@@ -60,6 +61,7 @@ impl Default for Behavior {
             status: AtomicU16::new(204),
             connects: AtomicUsize::new(0),
             links: AtomicUsize::new(0),
+            asides: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
             last_request: Mutex::new(String::new()),
             dialer: Mutex::new(None),
@@ -112,6 +114,10 @@ impl FakeNode {
 impl Outbound for FakeNode {
     fn info(&self) -> &OutboundInfo {
         &self.info
+    }
+
+    fn set_sessions_aside(&self) {
+        self.behavior.asides.fetch_add(1, Ordering::SeqCst);
     }
 
     fn link_changed(&self) {

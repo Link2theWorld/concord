@@ -558,6 +558,13 @@ impl Connection {
         self.0.state.lock("min_rtt").inner.min_rtt()
     }
 
+    /// Concord: sends the peer a PING, which it has to acknowledge.
+    pub fn ping(&self) {
+        let conn = &mut *self.0.state.lock("ping");
+        conn.inner.ping();
+        conn.wake();
+    }
+
     /// Concord: how many more bidirectional streams the peer's limit allows now.
     pub fn available_bi(&self) -> u64 {
         let conn = &mut *self.0.state.lock("available_bi");
