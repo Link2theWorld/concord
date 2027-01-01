@@ -877,6 +877,7 @@ naiveproxy does:
 | A server that offers only HTTP/1.1 | Chromium falls back to it | The dial fails; every naive server offers h2 |
 | `tls.certificate` (a custom root) | Accepted | Not supported; pin the server with `fingerprint` or use `skip-cert-verify` |
 | `skip-cert-verify` | Refused | Accepted |
+| More tunnels at once than the server takes on a connection | The rest wait for one to end | They go to further connections, up to 128 |
 | The QUIC handshake | Chromium's BoringSSL QUIC hello | quinn and rustls, as for Concord's other QUIC outbounds |
 
 UDP needs `udp-over-tcp`, as in sing-box; without it the node does not offer UDP. naiveproxy's preamble (a few

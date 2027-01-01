@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ::h3::error::{Code, StreamError};
@@ -14,7 +14,7 @@ use http::Request;
 use quinn::congestion::ControllerFactory;
 use tokio::task::JoinHandle;
 
-use super::conn;
+use super::conn::{self, Place};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::Egress;
 use crate::quic::{LinkTransport, QuicLink, node_crypto};
@@ -85,6 +85,8 @@ pub(super) struct Session {
     requests: Requests,
     driver: JoinHandle<()>,
     going_away: AtomicBool,
+    /// Streams about to open, which the peer's limit does not count yet.
+    opening: Arc<AtomicUsize>,
 }
 
 impl Drop for Session {
@@ -120,11 +122,17 @@ impl Session {
             requests,
             driver,
             going_away: AtomicBool::new(false),
+            opening: Arc::default(),
         }))
     }
 
     pub(super) fn usable(&self) -> bool {
         self.quic.conn.close_reason().is_none() && !self.going_away.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn reserve(&self) -> Option<Place> {
+        let left = usize::try_from(self.quic.conn.available_bi()).unwrap_or(usize::MAX);
+        Place::take(&self.opening, left)
     }
 
     /// A stream the server never processed (RFC 9114 §5.2, §8.1) may go again; only a GOAWAY
@@ -149,13 +157,18 @@ impl Session {
             .close(quinn::VarInt::from_u32(0), b"network changed");
     }
 
-    pub(super) async fn open(self: &Arc<Self>, request: Request<()>) -> io::Result<Opened> {
+    pub(super) async fn open(
+        self: &Arc<Self>,
+        request: Request<()>,
+        place: Option<Place>,
+    ) -> io::Result<Opened> {
         let stream = self
             .requests
             .clone()
             .send_request(request)
             .await
             .map_err(|err| self.refused(err))?;
+        drop(place);
         let (send, recv) = stream.split();
         Ok(Opened {
             send,

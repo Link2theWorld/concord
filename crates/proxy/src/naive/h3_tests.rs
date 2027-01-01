@@ -50,6 +50,14 @@ async fn h3_server_on(
     wrap: impl FnOnce(Arc<dyn AsyncUdpSocket>) -> Arc<dyn AsyncUdpSocket>,
 ) -> (Arc<Seen>, u16, quinn::Endpoint) {
     let (endpoint, port) = crate::testing::quic_server(b"h3", wrap);
+    let (seen, endpoint) = h3_server_with(hold, endpoint);
+    (seen, port, endpoint)
+}
+
+fn h3_server_with(
+    hold: Option<tokio::sync::mpsc::UnboundedSender<Held>>,
+    endpoint: quinn::Endpoint,
+) -> (Arc<Seen>, quinn::Endpoint) {
     let seen = Arc::new(Seen::default());
     let shared = seen.clone();
     let accept = endpoint.clone();
@@ -97,7 +105,7 @@ async fn h3_server_on(
             });
         }
     });
-    (seen, port, endpoint)
+    (seen, endpoint)
 }
 
 async fn held<S>(stream: &mut ::h3::server::RequestStream<S, bytes::Bytes>) -> Held
@@ -595,6 +603,41 @@ async fn quic_tunnels_open_and_end_as_naiveproxy_does() {
             "{frames:x?}"
         );
     }
+}
+
+#[tokio::test]
+async fn quic_tunnels_past_the_server_s_limit_go_to_another_connection() {
+    let (endpoint, port) = crate::testing::quic_server_tuned(
+        b"h3",
+        |socket| socket,
+        |transport| {
+            transport.max_concurrent_bidi_streams(2u8.into());
+        },
+    );
+    let (seen, _endpoint) = h3_server_with(None, endpoint);
+    let node = quic_node(port);
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        let opened = held_tunnel(&*node);
+        held.push(
+            tokio::time::timeout(Duration::from_secs(5), opened)
+                .await
+                .expect("the tunnel carries nothing"),
+        );
+    }
+    assert_eq!(seen.connections.load(Ordering::Relaxed), 3);
+}
+
+/// A tunnel to `node` that has carried a byte both ways.
+async fn held_tunnel(node: &dyn Outbound) -> BoxStream {
+    let env = test_env();
+    let cx = DialCx::new(&env, Initiator::Direct, None);
+    let target = Address::Domain("example.com".into(), 443);
+    let mut tunnel = node.connect(&cx, &target).await.unwrap();
+    let mut byte = [0; 1];
+    tunnel.write_all(b"a").await.unwrap();
+    tunnel.read_exact(&mut byte).await.unwrap();
+    tunnel
 }
 
 /// A server whose connection window is `WINDOW` and that leaves the first tunnel unread until

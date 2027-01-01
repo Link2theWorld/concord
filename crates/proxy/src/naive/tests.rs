@@ -33,6 +33,8 @@ enum Answer {
     GoAwayAfterFirst,
     Plain,
     Status(u16),
+    /// Padded, taking this many tunnels at once on a connection.
+    AtMost(u32),
 }
 
 #[derive(Default)]
@@ -127,7 +129,11 @@ async fn serve(tcp: TcpStream, acceptor: TlsAcceptor, answer: Answer, seen: Arc<
         io: tls,
         seen: seen.clone(),
     };
-    let mut conn = ::h2::server::handshake(io).await.unwrap();
+    let mut builder = ::h2::server::Builder::new();
+    if let Answer::AtMost(tunnels) = answer {
+        builder.max_concurrent_streams(tunnels);
+    }
+    let mut conn = builder.handshake(io).await.unwrap();
     while let Some(Ok((request, mut respond))) = conn.accept().await {
         let (head, mut recv) = request.into_parts();
         let index = {
@@ -155,7 +161,10 @@ async fn serve(tcp: TcpStream, acceptor: TlsAcceptor, answer: Answer, seen: Arc<
         }
         let mut response = Response::builder();
         let padding = match answer {
-            Answer::Padded | Answer::PaddedAfterData | Answer::GoAwayAfterFirst => {
+            Answer::Padded
+            | Answer::PaddedAfterData
+            | Answer::GoAwayAfterFirst
+            | Answer::AtMost(_) => {
                 response = response.header("padding-type-reply", "1");
                 PaddingType::Variant1
             }
@@ -306,6 +315,73 @@ async fn a_connection_moved_off_while_a_reset_ran_is_closed() {
     .await
     .unwrap();
     assert!(lock(&node.retired).conns.is_empty());
+}
+
+/// A tunnel to `node` that has carried a byte both ways.
+async fn live_tunnel(node: &dyn Outbound) -> BoxStream {
+    let mut tunnel = tunnel(node).await;
+    carries(&mut tunnel).await;
+    tunnel
+}
+
+async fn carries(tunnel: &mut BoxStream) {
+    let mut byte = [0; 1];
+    let echoed = async {
+        tunnel.write_all(b"a").await.unwrap();
+        tunnel.read_exact(&mut byte).await.unwrap();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), echoed)
+        .await
+        .expect("the tunnel carries nothing");
+}
+
+#[tokio::test]
+async fn tunnels_past_the_server_s_limit_go_to_further_connections() {
+    let server = server(Answer::AtMost(2)).await;
+    let node = node(&server, json!({}));
+    let connections = || server.seen.connections.load(Ordering::Relaxed);
+    let first = live_tunnel(&*node).await;
+    let mut held = vec![live_tunnel(&*node).await];
+    assert_eq!(connections(), 1);
+    for _ in 0..3 {
+        held.push(live_tunnel(&*node).await);
+    }
+    assert_eq!(connections(), 3);
+    drop(first);
+    held.push(live_tunnel(&*node).await);
+    held.push(live_tunnel(&*node).await);
+    assert_eq!(connections(), 3, "a place given back is not used");
+    for tunnel in &mut held {
+        carries(tunnel).await;
+    }
+}
+
+#[tokio::test]
+async fn tunnels_opened_together_share_the_further_connections() {
+    let server = server(Answer::AtMost(100)).await;
+    let node = node(&server, json!({}));
+    let _first = live_tunnel(&*node).await;
+    let opened = (0..250).map(|_| {
+        let node = node.clone();
+        tokio::spawn(async move { live_tunnel(&*node).await })
+    });
+    let _held = futures_util::future::try_join_all(opened).await.unwrap();
+    assert_eq!(server.seen.connections.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn a_server_that_takes_no_tunnels_is_not_dialled_again() {
+    let server = server(Answer::AtMost(0)).await;
+    let node = node(&server, json!({}));
+    let waiting: Vec<_> = (0..4)
+        .map(|_| {
+            let node = node.clone();
+            tokio::spawn(async move { echo(&*node, b"x").await })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(waiting.iter().all(|tunnel| !tunnel.is_finished()));
+    assert_eq!(server.seen.connections.load(Ordering::Relaxed), 1);
 }
 
 #[test]

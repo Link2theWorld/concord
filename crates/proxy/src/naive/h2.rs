@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
@@ -11,7 +11,7 @@ use concord_transport::h2io::{
 use h2::client::{ResponseFuture, SendRequest};
 use http::Request;
 
-use super::conn::unprocessed;
+use super::conn::{Place, unprocessed};
 use crate::node::Link;
 
 const HEADER_TABLE: u32 = 64 * 1024;
@@ -57,6 +57,8 @@ impl Windows {
     }
 }
 
+const UNNAMED_LIMIT: usize = 100;
+
 /// The weight octet of naiveproxy's CONNECT: weight 147, Chromium's for SPDY priority 3.
 const CONNECT_WEIGHT: u8 = 146;
 
@@ -79,6 +81,7 @@ pub(super) struct Session {
     activity: Arc<Activity>,
     going_away: AtomicBool,
     tunnels: Arc<Mutex<Vec<u32>>>,
+    places: Arc<AtomicUsize>,
 }
 
 /// A CONNECT sent, its answer not yet read.
@@ -93,6 +96,7 @@ pub(super) struct Opened {
 struct Tunnel {
     id: u32,
     tunnels: Arc<Mutex<Vec<u32>>>,
+    _place: Option<Place>,
 }
 
 impl Drop for Tunnel {
@@ -126,6 +130,7 @@ impl Session {
             activity,
             going_away: AtomicBool::new(false),
             tunnels: Arc::default(),
+            places: Arc::default(),
         }))
     }
 
@@ -158,6 +163,16 @@ impl Session {
         h2_io_error(err)
     }
 
+    /// A server that takes no streams at all for now is waited for rather than dialled again.
+    pub(super) fn reserve(&self) -> Option<Place> {
+        let limit = match self.sender.current_max_send_streams() {
+            0 => usize::MAX,
+            usize::MAX => UNNAMED_LIMIT,
+            named => named,
+        };
+        Place::take(&self.places, limit)
+    }
+
     pub(super) fn activity_weak(&self) -> Weak<Activity> {
         Arc::downgrade(&self.activity)
     }
@@ -168,7 +183,11 @@ impl Session {
 
     /// The CONNECT depends exclusively on the newest tunnel still open, or on the root, as
     /// Chromium's `Http2PriorityDependencies` places a stream among those of its priority.
-    pub(super) async fn open(self: &Arc<Self>, mut request: Request<()>) -> io::Result<Opened> {
+    pub(super) async fn open(
+        self: &Arc<Self>,
+        mut request: Request<()>,
+        place: Option<Place>,
+    ) -> io::Result<Opened> {
         self.activity.before_stream();
         let mut sender = self
             .sender
@@ -195,6 +214,7 @@ impl Session {
             tunnel: Tunnel {
                 id,
                 tunnels: self.tunnels.clone(),
+                _place: place,
             },
         })
     }

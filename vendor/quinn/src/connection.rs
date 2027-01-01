@@ -558,6 +558,12 @@ impl Connection {
         self.0.state.lock("min_rtt").inner.min_rtt()
     }
 
+    /// Concord: how many more bidirectional streams the peer's limit allows now.
+    pub fn available_bi(&self) -> u64 {
+        let conn = &mut *self.0.state.lock("available_bi");
+        conn.inner.streams().available(Dir::Bi)
+    }
+
     /// Returns connection statistics
     pub fn stats(&self) -> ConnectionStats {
         self.0.state.lock("stats").inner.stats()

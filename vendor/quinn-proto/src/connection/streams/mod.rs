@@ -60,6 +60,11 @@ impl<'a> Streams<'a> {
         Some(id)
     }
 
+    /// Concord: how many more streams of `dir` the peer's limit lets [`open`](Self::open) make
+    pub fn available(&self, dir: Dir) -> u64 {
+        self.state.max[dir as usize].saturating_sub(self.state.next[dir as usize])
+    }
+
     /// Accept a remotely initiated stream of a certain directionality, if possible
     ///
     /// Returns `None` if there are no new incoming streams for this connection.

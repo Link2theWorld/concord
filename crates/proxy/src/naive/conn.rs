@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use concord_common::{BoxStream, DialCx, Tasks};
@@ -32,6 +33,25 @@ pub(super) fn unprocessed(err: io::Error) -> io::Error {
 
 pub(super) fn is_unprocessed(err: &io::Error) -> bool {
     err.get_ref().is_some_and(|inner| inner.is::<Unprocessed>())
+}
+
+/// Room for one more stream on a connection, given back on drop.
+pub(super) struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    pub(super) fn take(taken: &Arc<AtomicUsize>, limit: usize) -> Option<Place> {
+        let more = |count| (count < limit).then_some(count + 1);
+        taken
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, more)
+            .ok()?;
+        Some(Place(taken.clone()))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) enum Dialer {
@@ -128,6 +148,14 @@ impl Conn {
         }
     }
 
+    /// `None` while the server takes no more streams on this connection.
+    pub(super) fn reserve(&self) -> Option<Place> {
+        match self {
+            Conn::H2(session) => session.reserve(),
+            Conn::H3(session) => session.reserve(),
+        }
+    }
+
     pub(super) fn close(&self) {
         match self {
             Conn::H2(session) => session.close(),
@@ -135,10 +163,14 @@ impl Conn {
         }
     }
 
-    pub(super) async fn open(&self, request: Request<()>) -> io::Result<Opened> {
+    pub(super) async fn open(
+        &self,
+        request: Request<()>,
+        place: Option<Place>,
+    ) -> io::Result<Opened> {
         Ok(match self {
-            Conn::H2(session) => Opened::H2(session.open(request).await?),
-            Conn::H3(session) => Opened::H3(Box::new(session.open(request).await?)),
+            Conn::H2(session) => Opened::H2(session.open(request, place).await?),
+            Conn::H3(session) => Opened::H3(Box::new(session.open(request, place).await?)),
         })
     }
 }

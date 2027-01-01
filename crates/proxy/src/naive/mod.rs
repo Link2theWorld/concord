@@ -16,7 +16,7 @@ use concord_common::{
 };
 use concord_config::proxy::{NaiveOpts, ProxyDef};
 
-use self::conn::{Conn, Dialer, Retired, is_unprocessed};
+use self::conn::{Conn, Dialer, Place, Retired, is_unprocessed};
 use self::h2::Windows;
 use self::padding::PaddingType;
 use self::request::{Negotiated, Template, reply};
@@ -31,6 +31,8 @@ use crate::util::lock;
 /// Chrome's ALPN list; the server must pick h2, there is no HTTP/1.1 fallback.
 const ALPN: [&str; 2] = ["h2", "http/1.1"];
 
+const CONNECTIONS: usize = 128;
+
 /// Connections a slot moved off while they still carry streams, for a reset to close. `resets`
 /// lets a slot that moved off one while a reset ran close it rather than keep it past the reset.
 #[derive(Default)]
@@ -44,7 +46,7 @@ struct Naive {
     dialer: Dialer,
     template: Template,
     negotiated: Arc<Negotiated>,
-    /// Made as the turns reach them, up to `concurrency`.
+    /// Slot `n + concurrency` stands in for slot `n` while its server takes no more streams.
     slots: Mutex<Vec<Arc<SessionSlot<Conn>>>>,
     concurrency: usize,
     retired: Mutex<Retirement>,
@@ -66,17 +68,30 @@ async fn bounded<T>(
 
 impl Naive {
     /// One of `insecure-concurrency` connections, taken in turn as cronet-go does.
-    async fn session(&self, cx: &DialCx<'_>) -> io::Result<Arc<Conn>> {
+    async fn session(&self, cx: &DialCx<'_>) -> io::Result<(Arc<Conn>, Option<Place>)> {
         if cx.barred().is_some() {
-            return bounded(cx.remaining(), self.dialer.connect(cx)).await;
+            let conn = bounded(cx.remaining(), self.dialer.connect(cx)).await?;
+            let place = conn.reserve();
+            return Ok((conn, place));
         }
-        let turn = self.next.fetch_add(1, Ordering::Relaxed) % self.concurrency;
+        let mut nth = self.next.fetch_add(1, Ordering::Relaxed) % self.concurrency;
+        loop {
+            let conn = self.held(cx, nth).await?;
+            let place = conn.reserve();
+            nth = nth.saturating_add(self.concurrency);
+            if place.is_some() || nth >= CONNECTIONS {
+                return Ok((conn, place));
+            }
+        }
+    }
+
+    async fn held(&self, cx: &DialCx<'_>, nth: usize) -> io::Result<Arc<Conn>> {
         let slot = {
             let mut slots = lock(&self.slots);
-            match slots.get(turn) {
+            match slots.get(nth) {
                 Some(slot) => slot.clone(),
                 None => {
-                    slots.resize_with(turn, Arc::default);
+                    slots.resize_with(nth, Arc::default);
                     let slot = Arc::<SessionSlot<Conn>>::default();
                     slots.push(slot.clone());
                     slot
@@ -131,9 +146,9 @@ impl Naive {
     /// Once the node's padding is known the tunnel is handed over before the server answers, as
     /// naiveproxy's fast open.
     async fn try_tunnel(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        let session = self.session(cx).await?;
+        let (session, place) = self.session(cx).await?;
         let request = self.template.request(dst)?;
-        let opened = bounded(cx.remaining(), session.open(request)).await?;
+        let opened = bounded(cx.remaining(), session.open(request, place)).await?;
         let negotiated = self.negotiated.clone();
         match negotiated.get() {
             Some(expected) => {
